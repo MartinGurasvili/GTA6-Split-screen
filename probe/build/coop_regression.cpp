@@ -1,4 +1,5 @@
 #include "../story_probe.cpp"
+#include "../coop_split_core.h"
 
 extern "C" __declspec(dllimport) int __stdcall VirtualProtect(void*, std::size_t, unsigned long, unsigned long*);
 bool test_input_page();
@@ -1395,6 +1396,103 @@ void test_parked_car_locks() {
     }
 }
 
+void test_split_screen() {
+    using namespace coop_split;
+    using shvi::ui::Action;
+    expect(parse("vertical") == Mode::Vertical && parse("horizontal") == Mode::Horizontal &&
+           parse("") == Mode::Dynamic && parse("bad") == Mode::Dynamic, "Load a supported layout or Dynamic.");
+    coop_menu::View menuView{};
+    menuView.hasClones = menuView.cameraAvailable = menuView.splitAvailable = menuView.cameraSelected = true;
+    coop_menu::Menu menu;
+    menu.Update(menuView);
+    menu.Handle(Action::Open);
+    for (int i = 0; i < 5; ++i) menu.Handle(Action::Down);
+    expect(!menu.Handle(Action::Select), "Camera layout opens a submenu.");
+    for (unsigned i = 0; i < 4; ++i) {
+        if (i < 3) menuView.layout = static_cast<Mode>(i);
+        else menuView.cameraSelected = false;
+        menu.Update(menuView);
+        auto command = menu.Handle(Action::Select);
+        expect(command && command->operation == coop_menu::Operation::SetLayout && command->slot == i,
+               "F8 must offer Dynamic, Horizontal, Vertical and Off.");
+        menu.Handle(Action::Down);
+    }
+
+    for (const auto mode : {Mode::Horizontal, Mode::Vertical}) {
+        for (unsigned mask = 3; mask < 16; mask += 2) {
+            const Layout layout{mode, mask};
+            std::array<int, 17 * 11> pixels{};
+            unsigned seen = 0, slot = 0;
+            do {
+                const Rect r = layout.pane(slot, 17, 11);
+                expect(r.width && r.height && r.x + r.width <= 17 && r.y + r.height <= 11,
+                       "Each split pane must fit inside the buffer.");
+                for (unsigned y = r.y; y < r.y + r.height; ++y)
+                    for (unsigned x = r.x; x < r.x + r.width; ++x) ++pixels[y * 17 + x];
+                seen |= 1u << slot;
+                slot = layout.after(slot);
+            } while (slot);
+            expect(seen == mask && std::all_of(pixels.begin(), pixels.end(), [](int n) { return n == 1; }),
+                   "All active players tile an odd-sized buffer exactly once, including missing slots.");
+        }
+    }
+    Session state;
+    Request req{{Mode::Horizontal, 5}};
+    state.publish(req, 100);
+    expect(!state.begin(100).serial, "Keep native rendering until the overlay allocates the texture.");
+    state.presentedAt = 100;
+    const auto native = state.begin(110);
+    state.applied(native, 110);
+    state.captured(state.capture());
+    expect(!state.capture().serial && !state.complete(), "Repeated Present must not replace another pane.");
+    auto clone = state.begin(120);
+    expect(native.slot == 0 && clone.slot == 2, "Skip a missing P2 without relabeling P3.");
+    state.applied(clone, 120);
+    state.captured(state.capture());
+    expect(state.complete() && state.begin(121).slot == 0 && !state.begin(621).serial && state.stalled(621),
+           "A complete cycle returns to P1 and stops when updates expire.");
+    req.layout = {Mode::Vertical, 3};
+    req.delay = 1;
+    state.publish(req, 130);
+    state.applied(clone, 130);
+    expect(!state.complete() && !state.serial, "Reject old views across layout and roster changes.");
+    state.presentedAt = 130;
+    state.applied(state.begin(131), 131);
+    expect(!state.capture().serial, "A delayed renderer needs a warmup frame.");
+    state.applied(state.begin(132), 132);
+    expect(state.capture().serial == 1 && state.capture().slot == 0, "Match the delayed camera to its frame.");
+
+    Orbit left{}, right{};
+    left.rotate(-1, 1, .1f, true);
+    right.rotate(1, -1, .1f, true);
+    const auto a = left.view(0, 0, 0, false, true), b = right.view(0, 0, 0, false, true);
+    const auto aimA = split_aim_point(a), aimB = split_aim_point(b);
+    expect(aimA.x < 0 && aimB.x > 0 && aimA.z > aimB.z, "Each clone aims along its own yaw and pitch.");
+    float x = 0, y = 0;
+    const auto pane = req.layout.pane(1, 1920, 1080);
+    expect(project(b, pane, 1080, aimB.x, aimB.y, aimB.z, x, y) &&
+           std::abs(x - 1440) < .01f && std::abs(y - 540) < .01f, "Aim must project to the right pane center.");
+    const auto bottom = Layout{Mode::Horizontal, 3}.pane(1, 1920, 1080);
+    expect(project(a, bottom, 1080, aimA.x, aimA.y, aimA.z, x, y) &&
+           std::abs(x - 960) < .01f && std::abs(y - 810) < .01f, "Horizontal puts P2 below P1.");
+
+    const Ref player{10, 10}, enemy{20, 20};
+    std::vector<CloneSlot> team(2);
+    team[0].actor = {30, 1};
+    team[1].actor = {40, 2};
+    skinCandidates = {player, enemy};
+    PedAimFrame poses{false};
+    const auto facing = Orbit{-kPi / 2, 0}.view(0, 0, 0, false, true);
+    const auto away = Orbit{kPi / 2, 0}.view(0, 0, 0, false, true);
+    const auto acquire = [&](unsigned index, const CoopCameraView& view) {
+        return split_target(team[index], {}, view, 42, 0, {}, player, team, poses, false, false, true);
+    };
+    expect(same(acquire(0, facing), enemy) && !valid(acquire(1, away)) &&
+           same(team[0].lastAimLock, enemy) && !valid(acquire(0, away)),
+           "Locks are independent, exclude teammates and release when looking away.");
+    skinCandidates.clear();
+}
+
 void test_main_menu_layout() {
     using namespace shvi::ui;
     using coop_menu::Operation;
@@ -2595,6 +2693,7 @@ int main(int argc, char** argv) {
     test_health_bars();
     test_ammo();
     test_main_menu_layout();
+    test_split_screen();
     test_solo_camera_and_testing();
     test_parked_car_locks();
     test_slow_clone_creation(0, 0.0f);

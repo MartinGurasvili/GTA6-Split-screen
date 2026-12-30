@@ -7,7 +7,7 @@ P1 is the native Story Mode protagonist. P2, P3 and P4 are co-op characters with
 ## Host & camera shortcuts (VODKA v0.7.3)
 
 - **F8**: open or close the 4PlayersCoop menu.
-- **F6**, **Ctrl+6**, or **LB/L1 + R3** toggle Dynamic Camera. It starts automatically when the first clone spawns.
+- **F6**, **Ctrl+6**, or **LB/L1 + R3** toggle the selected co-op camera. It starts automatically when the first clone spawns.
 - **Shift+F6**: toggle VODKA's cursor lock.
 - **F10**: open VODKA's in-game settings (graphics, controls, vehicle auto-centering).
 - **Pause (`Esc` / `P` / `Start` / `Options`)**: only **P1** (on P1's assigned device) and **Keyboard** (`Esc` or `P`, regardless of which player owns the keyboard) can pause the game. P2–P4 controllers cannot trigger pause.
@@ -36,6 +36,19 @@ Movement stays live while the Co-op menu is open. Use the arrow keys or D-pad fo
 
 Assignments are saved to `coop-input.cfg` inside your VODKA `data` directory. A pending creation or revivable body can reserve a device. Wait for removal to finish or select **Retry removal** when offered. If a slot says **Waiting for task**, let the original request finish. **Restart required** means that slot cannot safely retry in this session.
 
+## Experimental split screen
+
+Create at least one teammate, then open **F8 → Camera layout**. **Horizontal** puts P1 above P2. **Vertical** puts P1 on the left. With three players, P1 keeps half and the others split the remaining half. Four players use a grid, ordered across rows for Horizontal and down columns for Vertical. **Dynamic** restores the shared camera. **Off** temporarily returns to P1’s native view.
+
+- P1 keeps native look and aim. On a controller, each clone uses the right stick to turn and look up or down. Left-stick movement follows that player's camera.
+- A keyboard clone uses **J / L** to turn and **I / K** to look up or down. Aim and fire still use the mouse buttons or **C / G**. For mouse look, assign the keyboard to P1.
+- Clone aim assist follows targets near the center of that player's pane. Turn away to release a lock. Right-stick flicks turn the camera in split screen. The usual aim and fire buttons still work.
+- When everyone shares a vehicle, the existing driver camera takes over. The phone and appearance picker can also temporarily restore a single view.
+
+The game renders one player per frame. At 60 gameplay frames per second, two panes each update about 30 times per second and four about 15. The mod crops the center of each frame, so native HUD elements at the edges may disappear. The co-op HUD and F8 menu stay full screen. Clone cameras can clip through scenery, and temporal effects may ghost between views.
+
+For a first test, disable frame generation and turn the two cameras in opposite directions. If the panes show the wrong players consistently, close the game and try `split_frame_delay = 1` in `runtime/shvi/coop.ini`. The default is 0, with values up to 3 for a delayed render pipeline. If views flicker or drift, switch back to **Dynamic**.
+
 ## P1 Native Controls
 
 With the standard camera, P1 uses the game prompts and VODKA's `bindings.ini` layout (editable live via `F10 → Controls`). These are the common defaults:
@@ -52,7 +65,7 @@ With the standard camera, P1 uses the game prompts and VODKA's `bindings.ini` la
 
 ## P1 Dynamic Camera Controls
 
-Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3**. On foot, with a supported weapon, P1 gains co-op auto-aim. Movement stays on W A S D or the left stick.
+Select **F8 → Camera layout → Dynamic**. Toggle it with **F6**, **Ctrl+6** or **LB/L1 + R3**. On foot, with a supported weapon, P1 gains co-op auto-aim. Movement stays on W A S D or the left stick.
 
 | Action | Keyboard and mouse | Xbox | PlayStation |
 | --- | --- | --- | --- |
@@ -83,7 +96,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Sprint while moving | A or L3 | Cross or L3 |
 | Jump | X | Square |
 | Aim / fire | LT / RT | L2 / R2 |
-| Switch targets while aiming | Flick right stick | Flick right stick |
+| Switch targets outside split screen | Flick right stick | Flick right stick |
 | Cycle weapon | LB | L1 |
 | Interact / pick up | B | Circle |
 | Break free during a close attack | X or B | Square or Circle |
@@ -93,7 +106,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 Aim to acquire an eligible human target. The lock stays on that target while valid. With **Friendly Fire** enabled, teammates are eligible too. Animals are excluded from co-op auto-aim.
 
-Tap **Q** for the previous target or **E** for the next. Release the key before switching again. On a controller, flick the right stick left or right and return it to center between switches. P1 uses the shoulder buttons to switch targets in Dynamic Camera on foot. As a passenger, use Q/E, the D-pad or a right-stick flick. For P2–P4, LB/L1 cycles weapons on foot and as a passenger.
+Tap **Q** for the previous target or **E** for the next. Release the key before switching again. Outside split screen, flick the right stick left or right and return it to center between switches. P1 uses the shoulder buttons to switch targets in Dynamic Camera on foot. As a passenger, use Q/E, the D-pad or a right-stick flick. For P2–P4, LB/L1 cycles weapons on foot and as a passenger.
 
 P2–P4 can switch on foot or as passengers with either camera. During a close attack, breaking free takes priority over switching with E. Release Ctrl before using keyboard aim or target switching.
 

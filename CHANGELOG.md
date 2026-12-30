@@ -2,6 +2,11 @@
 
 All notable changes to 4PlayersCoop are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+- Added experimental horizontal and vertical split screen under **F8 → Camera layout** for two to four players. P1 keeps native aim and each clone has independent camera rotation, movement and aim assist.
+- Saved the layout in `coop.ini`. Dynamic remains the default. Split screen alternates gameplay frames and requires the matching ScriptHook core and plugin.
+
 ## [2.2.0]
 
 Stable release for **Vodka-Continued 1.1.3** (`53ed9997` / `vodka-continued-1.1.3`).

@@ -3,6 +3,7 @@
 #include <shvi/vi_ui.hpp>
 #include "coop_health.h"
 #include "coop_phone.h"
+#include "coop_split.h"
 #include "coop_shortcuts.h"
 
 #include <array>
@@ -25,7 +26,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
-    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut
+    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, SetLayout
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -86,6 +87,8 @@ struct View {
     bool hasClones = false;
     bool cameraAvailable = false;
     bool cameraSelected = false;
+    bool splitAvailable = false;
+    coop_split::Mode layout = coop_split::Mode::Dynamic;
     coop_shortcuts::Menu menuShortcut = coop_shortcuts::Menu::LbLeft;
     coop_phone::Mode phoneCameraMode = coop_phone::Mode::Overlay;
     bool borrowingEnabled = true;
@@ -105,6 +108,7 @@ struct View {
         return protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
             clones == other.clones && hasClones == other.hasClones &&
             cameraAvailable == other.cameraAvailable && cameraSelected == other.cameraSelected &&
+            splitAvailable == other.splitAvailable && layout == other.layout &&
             phoneCameraMode == other.phoneCameraMode && menuShortcut == other.menuShortcut &&
             borrowingEnabled == other.borrowingEnabled && aimAvailable == other.aimAvailable &&
             clonePickupsEnabled == other.clonePickupsEnabled &&
@@ -251,7 +255,25 @@ public:
         if (view.hasClones) Button(root, "Reunite team", {Operation::Reunite});
         else root.Section("Reunite team requires another player");
 
-        if (view.cameraAvailable) {
+        if (view.splitAvailable && view.hasClones) {
+            auto& camera = menu_->AddPage("Camera layout");
+            root.Submenu("Camera layout", camera)
+                .Tag(view.cameraSelected ? coop_split::labels[static_cast<unsigned>(view.layout)] : "Off",
+                     view.cameraSelected ? kTagOn : kTagMuted)
+                .Hint("F6 / Ctrl+6 or LB/L1 + R3 toggles the selected camera");
+            constexpr const char* hints[]{
+                "One camera follows the whole team",
+                "Experimental split screen. P1 on top, P2 below",
+                "Experimental split screen. P1 on the left, P2 on the right"
+            };
+            for (unsigned i = 0; i < coop_split::labels.size(); ++i) {
+                const bool active = view.cameraSelected && i == static_cast<unsigned>(view.layout);
+                Button(camera, coop_split::labels[i], {Operation::SetLayout, i})
+                    .Tag(active ? "Active" : "", kTagActive).Hint(hints[i]);
+            }
+            Button(camera, "Off", {Operation::SetLayout, coop_split::labels.size()})
+                .Tag(view.cameraSelected ? "" : "Active", kTagActive).Hint("Use P1's native camera");
+        } else if (view.cameraAvailable) {
             Button(root, "Dynamic camera", {Operation::Camera})
                 .Tag(view.cameraSelected ? "On" : "Off", view.cameraSelected ? kTagOn : kTagMuted)
                 .Hint("F6 / Ctrl+6 or LB/L1 + R3 toggles the dynamic camera");
@@ -290,7 +312,7 @@ public:
             .Tag(view.sharePickupsEnabled ? "Team" : "Individual", view.sharePickupsEnabled ? kTagOn : kTagMuted)
             .Hint("Pass items picked up by another player to P1 and other players");
         weapons.Section("P1 auto-aim is active with Dynamic camera");
-        weapons.Section("P2-P4 always use auto-aim (Tab / LB / L1 cycles weapons)");
+        weapons.Section("P2-P4 have aim assist (Tab / LB / L1 cycles weapons)");
 
         Button(root, "Friendly Fire", {Operation::ToggleFriendlyFire})
             .Tag(view.friendlyFireEnabled ? "ON" : "OFF", view.friendlyFireEnabled ? kTagOn : kTagMuted)

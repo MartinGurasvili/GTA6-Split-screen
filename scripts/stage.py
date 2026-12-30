@@ -9,6 +9,7 @@ BUILD_FILES = """scripts/build.py scripts/prepare.py scripts/stage.py scripts/up
 patches/vodka-v0.7.3-coop.patch patches/scripthook-vi-coop.patch patches/shvi-idle-overlay.patch
 patches/minhook-coop.patch
 probe/CMakeLists.txt probe/coop_camera_core.cmake probe/coop_camera_bridge.inl
+probe/coop_split.h probe/coop_split_core.h probe/coop_split_overlay.inl
 probe/coop_camera_view.h probe/coop_spawn_bridge.inl probe/coop_phone.h
 probe/coop_phone_bridge.inl probe/coop_shortcuts.h probe/coop_menu.h probe/coop_health.h
 probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/story_probe.cpp

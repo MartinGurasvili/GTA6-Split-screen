@@ -4,6 +4,8 @@ Experience GTA VI Story Mode with up to three friends through shared-screen coop
 
 **[Download v2.2.0 for Windows x64](https://github.com/vyksav/4PlayersCoop/releases/tag/v2.2.0)** · Stable release for **Vodka-Continued 1.1.3**
 
+> **Split-screen test build** · The stable v2.2.0 download predates this feature. Use the [build instructions](BUILD.md) or extract the complete test ZIP into a separate copy of Vodka-Continued 1.1.3. Keep the supplied core, plugin and manifests together. [See split-screen controls and limits](CONTROLS.md#experimental-split-screen).
+
 > **Using an older host or legacy GPU?** `v2.2.0` targets **Vodka-Continued 1.1.3** (the active continuation of VODKA). For **VODKA v0.7.3** use [v2.1.0](https://github.com/vyksav/4PlayersCoop/releases/tag/v2.1.0); for **LarpCity 1.2.4** use [v1.1.0](https://github.com/vyksav/4PlayersCoop/releases/tag/v1.1.0); for **GTX 10-series / Pascal / RDNA 1** GPUs without native Mesh Shaders, see [v2.1.0-legacy-test.1](https://github.com/vyksav/4PlayersCoop/releases/tag/v2.1.0-legacy-test.1).
 
 [Screenshots & video](#screenshots--gameplay-video) · [Installation](#clean-installation) · [Upgrade from v2.1.0](#upgrading-from-v210-vodka-v073) · [Upgrading from v1.1.0](#upgrading-from-v110-larpcity-124) · [Full controls](CONTROLS.md) · [Changelog](CHANGELOG.md) · [Support](#support-and-bug-reports)
@@ -84,7 +86,7 @@ https://github.com/user-attachments/assets/333f7ef8-4972-44cc-89b5-253429a5bd51
 | Host baseline | **Vodka-Continued 1.1.3** (`53ed9997`). Not compatible with VODKA v0.7.3 (use `v2.1.0`), LARP v1.2.4 (use `v1.1.0`), or unverified forks. |
 | Input | One device per simultaneous player. Keyboard and mouse count as one device. Supports Xbox/XInput and native USB/Bluetooth PlayStation controllers simultaneously. See [controller mappings](CONTROLS.md). |
 
-Co-op runs in offline Story Mode. Everyone shares one view. Remote desktop tools such as Parsec can stream the host's session and forward inputs. Assign each guest only their own device. The mod has no built-in network multiplayer or split-screen.
+Co-op runs in offline Story Mode. Dynamic shares one view by default. The test build also offers horizontal and vertical split screen. Remote desktop tools such as Parsec can stream the host's session and forward inputs. Assign each guest only their own device. The mod has no built-in network multiplayer.
 
 > **Why Play-Coop.cmd instead of VODKA's built-in Mods tab?** 4PlayersCoop requires host-level patches compiled into `vodka-coop.exe` (independent multi-controller sampling before merging, driver vehicle camera routing, pause isolation, ScriptHook VI hosted startup, and reserving the scene camera publication for the shared co-op camera). Always launch co-op through **Play-Coop.cmd** with the standard VODKA launcher closed.
 
@@ -121,12 +123,15 @@ P1 controls the protagonist. Each friend controls a separate character (a **clon
 
 Open **F8 → P1 → Device** to choose your input. Create each teammate from their own page, then choose **Device** there. If a device is reserved, change its current owner's assignment first. **Reunite team** brings teammates back to P1.
 
-**Dynamic camera** starts with the first clone and restores the original view when the last one is removed. You can toggle it at any time in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3**. **Shift+F6** keeps VODKA's cursor lock shortcut. Under **Weapons & pickups**, choose individual or team pickups. Use a player's **Weapon** page for a specific loadout, **Story Characters** to swap between story models (Jason, Lucia, and unlocked story characters), or **Change appearance (NPC) [Beta]** to borrow a nearby or aimed NPC's appearance in-place.
+Once a teammate joins, open **F8 → Camera layout**. Select **Horizontal** for top and bottom, **Vertical** for left and right, **Dynamic** for the original shared view, or **Off** for P1’s native camera. **F6**, **Ctrl+6** and **LB/L1 + R3** toggle the selected camera. Removing the last clone restores the solo camera.
+
+**Shift+F6** keeps VODKA's cursor lock shortcut. Under **Weapons & pickups**, choose individual or team pickups. Use a player's **Weapon** page for a specific loadout, **Story Characters** to swap between story models (Jason, Lucia, and unlocked story characters), or **Change appearance (NPC) [Beta]** to borrow a nearby or aimed NPC's appearance in-place.
 
 The menu saves these preferences to `runtime/shvi/coop.ini`. Close the game before editing by hand.
 
 | Menu option | Default | Effect |
 | --- | --- | --- |
+| Camera layout | `camera_layout = dynamic` | Choose `horizontal`, `vertical` or `dynamic`. Off temporarily disables the selected layout. |
 | Health Bars | `health_bars = both` | Choose `hud`, `overhead`, `both` or `off`. Tags remain when bars are off. |
 | Ammo Display | `ammo_display = on` | Show total ammo and reload status independently of health bars. |
 | Friendly Fire | `friendly_fire = off` | Enable teammate damage and co-op targeting with `on`. |
@@ -138,7 +143,7 @@ The menu saves these preferences to `runtime/shvi/coop.ini`. Close the game befo
 | Action | Keyboard and mouse | Xbox / PlayStation |
 | --- | --- | --- |
 | Toggle Co-op menu | F8 | LB / L1 + D-pad Left by default (configurable under **Menu shortcut**) |
-| Toggle Dynamic camera | F6 or Ctrl+6 | LB / L1 + R3 |
+| Toggle selected camera | F6 or Ctrl+6 | LB / L1 + R3 |
 | Toggle VODKA cursor lock / settings | Shift+F6 / F10 | — |
 | Pause game | Esc or P (always allowed) | Start / Options (**P1 only**) |
 | Select / back in menu | Enter / Backspace | A / B or Cross / Circle |
@@ -173,7 +178,7 @@ See the **[full controls guide](CONTROLS.md)** for P1 camera modes, P2–P4 mapp
 | Migration from LARP to VODKA | Done (v2.0.0) |
 | AMD GPU Support | Experimental (via VODKA) |
 | Expanded Character Customization | In Progress (Story Characters + NPC Beta) |
-| Split-screen Support | Planned |
+| Split-screen Support | Experimental in this checkout |
 | Online Multiplayer | Planned |
 | Co-op Police & Wanted System | Under Research |
 | Performance & Stability Improvements | Ongoing |

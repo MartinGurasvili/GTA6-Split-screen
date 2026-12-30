@@ -79,6 +79,8 @@ struct FrameView {
     CoopCameraView view;
     std::uint64_t generation;
     std::uint64_t frameNumber;
+    coop_split::Frame split{};
+    bool native() const { return split.serial && !split.slot; }
 };
 thread_local const FrameView* currentFrame = nullptr;
 
@@ -93,17 +95,38 @@ bool HasRecentApplication() {
     return hasAppliedView && gameplayFrame - appliedOnFrame <= kMaxFramesWithoutApplication;
 }
 
+bool ValidView(const CoopCameraView& view) {
+    for (const auto& row : view.pose)
+        for (float value : row)
+            if (!std::isfinite(value)) return false;
+    const auto& position = view.pose[3];
+    return std::abs(position[0]) < 1000000.0f && std::abs(position[1]) < 1000000.0f &&
+           view.fovDegrees >= 30.0f && view.fovDegrees <= 90.0f;
+}
+
+std::int32_t PublishSplit(const coop_split::Request* request, coop_split::Display* display) {
+    if (!request) {
+        coop_split::stop();
+        return SHVI_OK;
+    }
+    if (!request->layout.valid() || request->delay > 3) return SHVI_E_INVALID_ARG;
+    for (unsigned i = 1; i < 4; ++i)
+        if ((request->layout.mask & (1u << i)) && !ValidView(request->views[i])) return SHVI_E_INVALID_ARG;
+
+    if (!overlay::IsDrawing()) return SHVI_E_NOT_READY;
+    std::lock_guard lock(coop_split::splitMutex);
+    auto& session = coop_split::session;
+    session.publish(*request, GetTickCount64());
+    if (session.failed) return SHVI_E_NOT_READY;
+    coop_split::requested.store(true);
+    if (session.complete() && !session.stalled(GetTickCount64()) && display) *display = session.display;
+    return kCoopViewApplied;
+}
+
 std::int32_t PublishView(const CoopCameraView* view, CoopCameraView* rendered, bool moving) {
     LARGE_INTEGER sampledAt{};
     if (view) {
-        for (const auto& row : view->pose) {
-            for (float value : row) {
-                if (!std::isfinite(value)) return SHVI_E_INVALID_ARG;
-            }
-        }
-        const auto& position = view->pose[3];
-        if (std::abs(position[0]) >= 1000000.0f || std::abs(position[1]) >= 1000000.0f ||
-            !(view->fovDegrees >= 30.0f && view->fovDegrees <= 90.0f)) return SHVI_E_INVALID_ARG;
+        if (!ValidView(*view)) return SHVI_E_INVALID_ARG;
         if (moving) {
             for (float speed : view->velocity)
                 if (!std::isfinite(speed)) return SHVI_E_INVALID_ARG;
@@ -240,15 +263,23 @@ void BuildGameplayFrame() {
         }
     }
 
+    // Never publish a clone pose to the scene/control camera. P1 retains
+    // native locomotion, mouse look, aim and weapon handling on every tick.
+    if (!haveView && coop_split::requested.load() && overlay::IsDrawing()) {
+        std::lock_guard lock(coop_split::splitMutex);
+        frame.split = coop_split::session.begin(GetTickCount64());
+        frame.view = frame.split.view;
+    }
+
     // Keep one pose per frame even when the script publishes a new one mid-frame.
     const auto* previousFrame = currentFrame;
-    currentFrame = haveView ? &frame : nullptr;
+    currentFrame = (haveView || frame.split.serial) ? &frame : nullptr;
     originalBuildFrame();
     currentFrame = previousFrame;
 }
 
 void PrepareGameplayScene(const EngineCameraPose* pose, float fov, float lensScale, const RenderVector* focus) {
-    if (!currentFrame ||
+    if (!currentFrame || currentFrame->native() ||
         reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kPrepareSceneCallRva + 5) {
         originalPrepareScene(pose, fov, lensScale, focus);
         return;
@@ -265,7 +296,7 @@ void PrepareGameplayScene(const EngineCameraPose* pose, float fov, float lensSca
 
 void BuildGameplayFrustum(void* output, const FrustumTransform* transform, const RenderVector* horizontal,
                           const RenderVector* vertical, const RenderVector* nearPlane, const RenderVector* options) {
-    if (!currentFrame ||
+    if (!currentFrame || currentFrame->native() ||
         reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kBuildFrustumCallRva + 5 ||
         !(vertical->lane[0] > 0.0f) || !std::isfinite(horizontal->lane[0]) ||
         !std::isfinite(vertical->lane[0])) {
@@ -314,12 +345,31 @@ void ApplyGameplayView(void* owner, const EngineCameraInput* input) {
         return;
     }
 
+    if (currentFrame->native()) {
+        auto frame = currentFrame->split;
+        std::memcpy(frame.view.pose, input->pose.axes, sizeof(input->pose.axes));
+        const auto p = gta6::ecs::Decode(input->pose.position);
+        frame.view.pose[3][0] = p.x;
+        frame.view.pose[3][1] = p.y;
+        frame.view.pose[3][2] = p.z;
+        frame.view.fovDegrees = input->fovDegrees;
+        originalApply(owner, input);
+        std::lock_guard lock(coop_split::splitMutex);
+        coop_split::session.applied(frame, GetTickCount64());
+        return;
+    }
+
     // The caller owns this input state. The engine still computes clipping,
     // projection and the published viewport from our temporary copy.
     EngineCameraInput adjusted = *input;
     SetPose(adjusted.pose, currentFrame->view);
     adjusted.fovDegrees = currentFrame->view.fovDegrees;
     originalApply(owner, &adjusted);
+    if (currentFrame->split.serial) {
+        std::lock_guard lock(coop_split::splitMutex);
+        coop_split::session.applied(currentFrame->split, GetTickCount64());
+        return;
+    }
 
     AcquireSRWLockExclusive(&viewLock);
     if (currentFrame->generation == generation &&
@@ -402,10 +452,13 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
     table.Bind<std::int32_t(const CoopCameraView*, CoopCameraView*)>(
         EngineHash("VI_COOP_SCENE_CAMERA"), &Publish);
     table.Bind<std::int32_t(const CoopCameraView*)>(EngineHash("VI_COOP_SCENE_CAMERA_MOVING"), &PublishMoving);
+    table.Bind<std::int32_t(const coop_split::Request*, coop_split::Display*)>(
+        EngineHash("VI_COOP_SPLIT_SCREEN"), &PublishSplit);
     SHVI_LOG("coop camera: scene camera, control heading and viewport hooks installed");
 }
 
 void Disable() {
+    coop_split::stop();
     Publish(nullptr, nullptr);
     if (!imageBase) return;
     for (const auto rva : {kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva,
