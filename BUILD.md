@@ -1,5 +1,7 @@
 # Building 4PlayersCoop v2.2.0 for Windows x64
 
+**Split-screen test 4** requires the additional `patches/vodka-continued-split.patch` from this checkout. The stable host cannot identify split-screen frames. When using the stable source archive, verify it first, then overlay the current checkout's `probe`, `runtime`, `scripts`, launcher files and split patch. Keep the archive's staged `source` and `.cargo` directories.
+
 For installation, use the compiled Windows ZIP from [GitHub Releases](https://github.com/vyksav/4PlayersCoop/releases) and the [player guide](README.md). This document covers the **v2.2.0** build targeting **Vodka-Continued 1.1.3** (`x86-64-v3`, fat LTO).
 
 ## Choose the source
@@ -66,15 +68,26 @@ $lock = '--locked'
 
 ## Compile host, core, and plugin
 
+For test 4, run the following once after staging the base v2.2.0 sources by either method. The patch forwards frame handoffs from the host to the matching core regardless of the Reflex driver setting.
+
+~~~powershell
+git -C $hostSrc apply --check --whitespace=error-all "$work/patches/vodka-continued-split.patch"
+if ($LASTEXITCODE) { throw 'Unexpected host source' }
+git -C $hostSrc apply "$work/patches/vodka-continued-split.patch"
+if ($LASTEXITCODE) { throw 'Split patch failed' }
+~~~
+
 ~~~powershell
 $env:DXC = 'C:\dxc\bin\x64\dxc.exe'  # path to standalone DXC
 $env:CARGO_PROFILE_RELEASE_LTO = 'fat'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
-$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/build`x1f-C`x1ftarget-cpu=x86-64-v3`x1f-C`x1flink-arg=/PDBALTPATH:%_PDB%"
-$env:VODKA_BUILD_ID = '4playerscoop-v2.2.0'
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=/build", '-C', 'target-cpu=x86-64-v3', '-C', 'link-arg=/PDBALTPATH:%_PDB%') -join [char]31
+$env:VODKA_BUILD_ID = '4playerscoop-split-test.4'
 
 Push-Location $hostSrc
 try {
+    cargo +1.98.1 test $lock -p larp-gpu --lib reflex::
+    if ($LASTEXITCODE) { throw 'Frame handoff tests failed' }
     cargo +1.98.1 test $lock -p larp-hle --lib gameinput::
     if ($LASTEXITCODE) { throw 'GameInput tests failed' }
     cargo +1.98.1 test $lock -p larp --bin vodka first_person_fov::

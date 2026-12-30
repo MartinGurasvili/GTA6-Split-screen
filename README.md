@@ -4,7 +4,7 @@ Experience GTA VI Story Mode with up to three friends through shared-screen coop
 
 **[Download v2.2.0 for Windows x64](https://github.com/vyksav/4PlayersCoop/releases/tag/v2.2.0)** · Stable release for **Vodka-Continued 1.1.3**
 
-> **Split-screen test build** · The stable v2.2.0 download predates this feature. Use the [build instructions](BUILD.md) or extract the complete test ZIP into a separate copy of Vodka-Continued 1.1.3. Keep the supplied core, plugin and manifests together. [See split-screen controls and limits](CONTROLS.md#experimental-split-screen).
+> **Split-screen test 4** · Extract the complete test ZIP into a separate copy of Vodka-Continued 1.1.3. Replace the previous `vodka-coop.exe`, core, plugin and manifests together. Run **Play-Split.cmd** for the temporary graphics profile. Keep the console open until the game exits. [See split-screen controls and limits](CONTROLS.md#experimental-split-screen). The stable release predates split screen.
 
 > **Using an older host or legacy GPU?** `v2.2.0` targets **Vodka-Continued 1.1.3** (the active continuation of VODKA). For **VODKA v0.7.3** use [v2.1.0](https://github.com/vyksav/4PlayersCoop/releases/tag/v2.1.0); for **LarpCity 1.2.4** use [v1.1.0](https://github.com/vyksav/4PlayersCoop/releases/tag/v1.1.0); for **GTX 10-series / Pascal / RDNA 1** GPUs without native Mesh Shaders, see [v2.1.0-legacy-test.1](https://github.com/vyksav/4PlayersCoop/releases/tag/v2.1.0-legacy-test.1).
 

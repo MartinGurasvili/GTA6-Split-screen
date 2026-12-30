@@ -10,6 +10,7 @@ std::vector<std::uint64_t> args;
 std::uint64_t result[2];
 std::uint64_t occupants[4];
 int cameraReleases = 0;
+int lodDistance = 0;
 bool overlayDrawing = false;
 std::vector<bool> aimTransitions;
 bool freeAimConfirmed = false;
@@ -209,6 +210,10 @@ std::uint64_t* native_call() {
         result[0] = overlayDrawing;
     } else if (hash == kPublishCoopView && args.size() == 2 && args[0] == 0 && args[1] == 0) {
         ++cameraReleases;
+    } else if (hash == shvi_engine_hash("GET_ENTITY_LOD_DIST")) {
+        result[0] = lodDistance;
+    } else if (hash == shvi_engine_hash("SET_ENTITY_LOD_DIST")) {
+        lodDistance = static_cast<int>(args.at(2));
     } else if (hash == shvi_engine_hash("DOES_ENTITY_EXIST")) {
         const Ref ref{args.at(0), args.at(1)};
         result[0] = valid(ref) && !same(ref, missingEntity) &&
@@ -1398,6 +1403,38 @@ void test_parked_car_locks() {
 
 void test_split_screen() {
     using namespace coop_split;
+    const auto close = SplitDetailArea::around({{}, {10, 0, 0}});
+    const auto street = SplitDetailArea::around({{}, {140, 0, 0}});
+    const auto separated = SplitDetailArea::around({{}, {260, 0, 0}});
+    expect(close.radius == 48 && street.center.x == 70 && street.radius >= 96 &&
+           separated.center.x == 260 && separated.radius <= 112,
+           "The secondary HD area must continue covering P2 as the team separates.");
+    SplitActorLod tracked;
+    lodDistance = 45;
+    tracked.track({10, 20});
+    expect(lodDistance == SplitActorLod::distance, "Increase controlled actor detail range.");
+    tracked.track({});
+    expect(lodDistance == 45, "Restore original LOD on leaving split.");
+    tracked.track({10, 20});
+    lodDistance = 300;
+    tracked.track({});
+    expect(lodDistance == 300, "Respect a newer game LOD change.");
+    expect(initial_clone_model(0) == kModelChester && initial_clone_model(1) == 0 &&
+           initial_clone_model(2) == 0 && std::string(default_character_name_for_model(kModelChester)) == "Chester",
+           "Only P2 starts with an independent Chester model.");
+    WalkProgress progress{};
+    expect(!progress.sample({}, true, 100) && !progress.sample({}, true, 450) &&
+           !progress.sample({}, true, 800) && progress.sample({}, true, 1050) &&
+           !progress.sample({}, true, 1100) && progress.retryUntil == 1500,
+           "A sustained stalled walk gets one bounded recovery.");
+    expect(!progress.sample({1, 0, 0}, true, 1120) && !progress.retryUntil &&
+           !progress.sample({}, false, 1200) && !progress.sample({}, true, 2600) &&
+           !progress.sample({}, true, 4000), "Movement, released input and gaps reset recovery.");
+    shvi::ui::DrawList dots;
+    coop_menu::Menu::AppendAimDot(dots, .75f, .5f, 1920, 1080);
+    expect(dots.size() == 2 && dots.back().color == shvi::ui::Color{255, 255, 255, 245} &&
+           dots.back().text.empty() && std::abs(dots.back().x + dots.back().w / 2 - .75f) < .0001f,
+           "Split aim uses a centered white dot without a player label.");
     using shvi::ui::Action;
     expect(parse("vertical") == Mode::Vertical && parse("horizontal") == Mode::Horizontal &&
            parse("") == Mode::Dynamic && parse("bad") == Mode::Dynamic, "Load a supported layout or Dynamic.");
@@ -1437,30 +1474,125 @@ void test_split_screen() {
         }
     }
     Session state;
+    FramePipe transport;
     Request req{{Mode::Horizontal, 5}};
     state.publish(req, 100);
-    expect(!state.begin(100).serial, "Keep native rendering until the overlay allocates the texture.");
+    expect(!state.begin(100).serial, "Wait for the first present.");
     state.presentedAt = 100;
     const auto native = state.begin(110);
     state.applied(native, 110);
-    state.captured(state.capture());
-    expect(!state.capture().serial && !state.complete(), "Repeated Present must not replace another pane.");
+    transport.flip(state.finishBuild());
+    transport.flip(state.finishBuild());
+    transport.post(0);
     auto clone = state.begin(120);
     expect(native.slot == 0 && clone.slot == 2, "Skip a missing P2 without relabeling P3.");
     state.applied(clone, 120);
-    state.captured(state.capture());
-    expect(state.complete() && state.begin(121).slot == 0 && !state.begin(621).serial && state.stalled(621),
-           "A complete cycle returns to P1 and stops when updates expire.");
+    transport.flip(state.finishBuild());
+    transport.post(0);
+    transport.submit();
+    const auto delayed = transport.present();
+    expect(delayed.serial == native.serial && state.capture(delayed, 120) && state.filled == 1 &&
+           !state.capture(delayed, 120) && !state.capture(transport.present(), 120),
+           "A queued P1 picture stays P1 even after P3 publishes. Duplicate presents cannot write.");
+    transport.submit();
+    expect(state.capture(transport.present(), 121) && state.complete() && state.begin(121).slot == 0 &&
+           !state.begin(621).serial && state.stalled(621), "A complete cycle returns to P1 and expires.");
+    expect(!state.captureStalled(1620) && state.captureStalled(1621), "Detect even one stalled pane.");
     req.layout = {Mode::Vertical, 3};
-    req.delay = 1;
     state.publish(req, 130);
     state.applied(clone, 130);
-    expect(!state.complete() && !state.serial, "Reject old views across layout and roster changes.");
-    state.presentedAt = 130;
-    state.applied(state.begin(131), 131);
-    expect(!state.capture().serial, "A delayed renderer needs a warmup frame.");
-    state.applied(state.begin(132), 132);
-    expect(state.capture().serial == 1 && state.capture().slot == 0, "Match the delayed camera to its frame.");
+    expect(!state.complete() && !state.serial && !state.capture(clone, 130),
+           "Reject old views across layout and roster changes.");
+    for (unsigned hold = 1; hold <= 4; ++hold) {
+        Session panes;
+        FramePipe frames;
+        req.framesPerView = hold;
+        panes.publish(req, 200);
+        panes.presentedAt = 200;
+        unsigned issued = 0, shown = 0;
+        // Irregular CPU bursts, with an empty loading frame in the queue.
+        frames.post(0);
+        for (unsigned turn = 0; turn < 100; ++turn) {
+            const unsigned burst = 1 + turn % 3;
+            for (unsigned k = 0; k < burst; ++k) {
+                auto render = panes.begin(201);
+                render.view.pose[3][0] = float(++issued);
+                panes.applied(render, 201);
+                frames.flip(panes.finishBuild());
+                frames.post(0);
+            }
+            if (!turn) {
+                frames.submit();
+                expect(!panes.capture(frames.present(), 201), "Blank render must consume its own queue position.");
+            }
+            for (unsigned k = 0; k < burst; ++k) {
+                frames.submit();
+                auto image = frames.present();
+                const unsigned slot = (shown / hold) % 2;
+                ++shown;
+                expect(image.serial == shown && image.slot == slot && panes.capture(image, 201) &&
+                       panes.display.views[slot].pose[3][0] == float(shown),
+                       "Presented pixels must use the exact pose of their own render.");
+                expect(!panes.capture(frames.present(), 201), "A repeat must not take a future frame.");
+            }
+        }
+        expect(!frames.overflow && panes.updates[0] + panes.updates[1] == issued,
+               "Every submitted picture can update one pane without a delay estimate.");
+        frames.built = clone;
+        frames.post(7);
+        frames.submit();
+        expect(!frames.present().serial, "Replayed tokens do not enqueue a camera.");
+        for (int i = 0; i < 5; ++i) frames.post(0);
+        expect(frames.overflow, "An unbounded render backlog must fail closed.");
+    }
+
+    // The reported session switched players with 1-3 queued frames. Run
+    // the exported event order with irregular render lead, early returns,
+    // and a roster change while a previous frame is still in flight.
+    frameEvent(0, 1);
+    expect(hostTracking, "Version 1 handshake must enable split capture.");
+    req.framesPerView = 1;
+    for (const auto mode : {Mode::Horizontal, Mode::Vertical}) {
+        for (unsigned mask : {3u, 5u, 7u, 11u, 15u}) {
+            req.layout = {mode, mask};
+            session.publish(req, 500);
+            session.presentedAt = 500;
+            unsigned inputSlot = 0, outputSlot = 0;
+            unsigned sent = 0, drained = 0;
+            while (drained < 500) {
+                const auto lead = (drained * 17 + 2) % 4 + 1;
+                while (sent < 500 && sent - drained < lead) {
+                    auto sample = session.begin(501);
+                    expect(sample.slot == inputSlot, "Camera order follows the active player mask.");
+                    sample.view.pose[3][1] = float(++sent);
+                    session.applied(sample, 501);
+                    frameEvent(1, 0);
+                    frameEvent(2, 0);
+                    inputSlot = req.layout.after(inputSlot);
+                }
+                frameEvent(3, 0);
+                frameEvent(4, 0);
+                ++drained;
+                if (drained % 31 != 0) {
+                    expect(session.capture(presenting, 502) && presenting.slot == outputSlot &&
+                           session.display.views[outputSlot].pose[3][1] == float(drained),
+                           "Varying render lead must not move a picture to another pane.");
+                }
+                frameEvent(5, 0);
+                expect(!presenting.serial, "Abandoned and completed presents release the frame.");
+                outputSlot = req.layout.after(outputSlot);
+            }
+            expect(session.complete() && !session.failed, "All panes received pictures.");
+            session.applied(session.begin(503), 503);
+            frameEvent(1, 0);
+            frameEvent(2, 0);
+            stop();
+            frameEvent(3, 0);
+            frameEvent(4, 0);
+            expect(!session.capture(presenting, 504), "Reject the last outstanding picture after shutdown.");
+            frameEvent(5, 0);
+        }
+    }
 
     Orbit left{}, right{};
     left.rotate(-1, 1, .1f, true);
@@ -1469,7 +1601,7 @@ void test_split_screen() {
     const auto aimA = split_aim_point(a), aimB = split_aim_point(b);
     expect(aimA.x < 0 && aimB.x > 0 && aimA.z > aimB.z, "Each clone aims along its own yaw and pitch.");
     float x = 0, y = 0;
-    const auto pane = req.layout.pane(1, 1920, 1080);
+    const auto pane = Layout{Mode::Vertical, 3}.pane(1, 1920, 1080);
     expect(project(b, pane, 1080, aimB.x, aimB.y, aimB.z, x, y) &&
            std::abs(x - 1440) < .01f && std::abs(y - 540) < .01f, "Aim must project to the right pane center.");
     const auto bottom = Layout{Mode::Horizontal, 3}.pane(1, 1920, 1080);
@@ -1484,12 +1616,14 @@ void test_split_screen() {
     PedAimFrame poses{false};
     const auto facing = Orbit{-kPi / 2, 0}.view(0, 0, 0, false, true);
     const auto away = Orbit{kPi / 2, 0}.view(0, 0, 0, false, true);
-    const auto acquire = [&](unsigned index, const CoopCameraView& view) {
-        return split_target(team[index], {}, view, 42, 0, {}, player, team, poses, false, false, true);
+    const auto acquire = [&](unsigned index, const CoopCameraView& view, std::uint64_t now = 1000) {
+        return split_target(team[index], {}, view, 42, 0, {}, player, team, poses, false, false, true, now);
     };
     expect(same(acquire(0, facing), enemy) && !valid(acquire(1, away)) &&
            same(team[0].lastAimLock, enemy) && !valid(acquire(0, away)),
            "Locks are independent, exclude teammates and release when looking away.");
+    expect(!valid(acquire(1, facing, 1050)) && same(acquire(1, facing, 1100), enemy),
+           "Empty aim scans are rate limited and reacquire after 100 ms.");
     skinCandidates.clear();
 }
 
@@ -2523,6 +2657,9 @@ void test_task_registry_pressure() {
     };
     captureTasks = true;
     AimWalkTask p1Aim{}, p4Aim{};
+    AimWalkTask lightStick{};
+    lightStick.update(p2, {}, {0, 25, 0}, {.2f, 0, 0}, {}, 51, true, 1000, 650);
+    expect(lightStick.walking, "A light stick deflection must also move while aiming.");
     PassengerAimTask p2Aim{}, p3Aim{};
     p2Aim.update_seat(car, 0);
     p3Aim.update_seat(car, 1);
@@ -2874,6 +3011,27 @@ int main(int argc, char** argv) {
     expect(input.jumpPressed && input.vehTogglePressed, "X jumps and Y enters on the press.");
     input = read_device_input(InputDevice::Pad1, pads, connected, joy, prevJump, prevVeh, prevWeapon);
     expect(!input.jumpPressed && !input.vehTogglePressed, "Held input must not repeat.");
+    {
+        CloneSlot p2{};
+        p2.device = InputDevice::Pad0;
+        const bool dropout[4]{false, true, false, false};
+        pads[0].Gamepad.sThumbLY = 32767;
+        pads[0].Gamepad.wButtons = kXInputY | kXInputX | kXInputLeftShoulder | kXInputB;
+        bool interact[static_cast<int>(InputDevice::Count)]{};
+        expect(update_clone_connection(p2, InputDevice::Pad1, dropout, joy) &&
+               p2.controllerMissing && p2.device == InputDevice::Pad0,
+               "0011 -> 0010 retains P2's automatic controller assignment.");
+        const auto lost = read_device_input(p2.device, pads, dropout, joy, prevJump, prevVeh, prevWeapon, interact);
+        expect(!lost.moveFwd && !lost.vehTogglePressed, "Disconnected controller must read neutral.");
+        expect(update_clone_connection(p2, InputDevice::Pad1, connected, joy) &&
+               !p2.controllerMissing && p2.device == InputDevice::Pad0,
+               "0010 -> 0011 resumes P2's controller without taking P1's pad.");
+        const auto back = read_device_input(p2.device, pads, connected, joy, prevJump, prevVeh, prevWeapon, interact);
+        expect(back.moveFwd > .99f && !back.vehTogglePressed && !back.jumpPressed &&
+               !back.weaponCyclePressed && !back.interactPressed, "Resume axes without replaying held buttons.");
+        expect(update_clone_connection(p2, InputDevice::Pad0, connected, joy) && p2.device == InputDevice::None,
+               "Explicit P1 reassignment still takes priority.");
+    }
     CoopCamera camera{};
     camera.enable({Vec3{1, 2, 3}, Vec3{2, 3, 3}}, Vec3{1, -5, 7}, 56, true, Vec3{0, 0, 1.25f});
     camera.active = false;

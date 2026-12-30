@@ -4,6 +4,8 @@ param(
     [switch]$SeriesX,
     [switch]$Demo,
     [switch]$Check,
+    [switch]$SplitProfile,
+    [switch]$KeepUpscaler,
     [string]$GameDir
 )
 $ErrorActionPreference = 'Stop'
@@ -185,6 +187,23 @@ if ($Demo) {
 $env:VICTORY_SCRIPTHOOK = '1'
 $env:VICTORY_SCRIPTHOOK_DIR = $runtime
 
+if ($SplitProfile) {
+    if (-not $continued) { throw 'Play-Split requires Vodka-Continued 1.1.3.' }
+    . (Join-Path $PSScriptRoot 'split-picture.ps1')
+    $pictureSettings = Join-Path $dataDir '7952987A\settings.ini'
+    $env:LARP_FRAME_GENERATION = 'off'
+    $env:LARP_FULL_REFLECTIONS = 'off'
+    # Keep the configured FPS cap. Do not add a second adaptive hold to
+    # alternating renders when the machine is already below the cap.
+    $env:LARP_FRAME_PACING = 'off'
+    if (!$KeepUpscaler) {
+        $env:LARP_UPSCALER = 'off'
+        Write-Host 'Temporal anti-aliasing and external upscaling are disabled. Use -KeepUpscaler to compare.'
+    }
+    Write-Host 'Split test disables motion blur, Frame Warp, frame generation, adaptive pacing and full-detail reflections.'
+    Write-Host 'Keep this window open. Vodka settings are restored on exit. F10 edits are temporary.'
+}
+
 if ($Check) {
     $report = & $coopExe config
     $report
@@ -225,9 +244,14 @@ Write-Host "Logs:   $log.out.log / $log.err.log"
 
 $shviLog = Join-Path $shvi 'shvi.log'
 $started = Get-Date
-$p = Start-Process -FilePath $coopExe -WorkingDirectory $root -ArgumentList $arguments `
-    -Wait -PassThru -NoNewWindow `
-    -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
+$runHost = {
+    Start-Process -FilePath $coopExe -WorkingDirectory $root -ArgumentList $arguments `
+        -Wait -PassThru -NoNewWindow `
+        -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
+}
+$p = if ($SplitProfile) {
+    Invoke-SplitPicture $pictureSettings $runHost -KeepUpscaler:$KeepUpscaler
+} else { & $runHost }
 if ((Test-Path -LiteralPath $shviLog -PathType Leaf) -and (Get-Item -LiteralPath $shviLog).LastWriteTime -ge $started) {
     Copy-Item -LiteralPath $shviLog -Destination "$log.shvi.log"
 }

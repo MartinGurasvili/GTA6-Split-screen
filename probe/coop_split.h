@@ -57,7 +57,7 @@ struct Layout {
 
 struct Request {
     Layout layout{};
-    unsigned delay{};
+    unsigned framesPerView{1};
     CoopCameraView views[4]{}; // P1 always passes through the native gameplay camera.
 };
 

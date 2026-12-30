@@ -109,15 +109,17 @@ std::int32_t PublishSplit(const coop_split::Request* request, coop_split::Displa
         coop_split::stop();
         return SHVI_OK;
     }
-    if (!request->layout.valid() || request->delay > 3) return SHVI_E_INVALID_ARG;
+    if (!request->layout.valid() || !request->framesPerView || request->framesPerView > 4)
+        return SHVI_E_INVALID_ARG;
     for (unsigned i = 1; i < 4; ++i)
         if ((request->layout.mask & (1u << i)) && !ValidView(request->views[i])) return SHVI_E_INVALID_ARG;
 
     if (!overlay::IsDrawing()) return SHVI_E_NOT_READY;
     std::lock_guard lock(coop_split::splitMutex);
+    if (!coop_split::hostTracking) return SHVI_E_NOT_READY;
     auto& session = coop_split::session;
     session.publish(*request, GetTickCount64());
-    if (session.failed) return SHVI_E_NOT_READY;
+    if (session.failed || session.captureStalled(GetTickCount64())) return SHVI_E_NOT_READY;
     coop_split::requested.store(true);
     if (session.complete() && !session.stalled(GetTickCount64()) && display) *display = session.display;
     return kCoopViewApplied;

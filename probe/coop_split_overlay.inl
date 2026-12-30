@@ -1,3 +1,8 @@
+// The matching host calls these handoffs even when Reflex is unavailable.
+extern "C" __declspec(dllexport) void coop_split_frame_v1(unsigned stage, std::uint64_t token) noexcept {
+    coop_split::frameEvent(stage, token);
+}
+
 // Included in ScriptHook's overlay before ImGui draws. ReleaseBuffers
 // releases the assembled texture after the chain's fence wait.
 void CompositeSplit(Chain& c, ID3D12Resource* bb, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
@@ -29,17 +34,31 @@ void CompositeSplit(Chain& c, ID3D12Resource* bb, D3D12_CPU_DESCRIPTOR_HANDLE rt
                 return;
             }
             session.filled = 0;
-            session.copied = 0;
         }
         session.presentedAt = now;
         session.display.width = c.width;
         session.display.height = c.height;
         layout = session.request.layout;
-        frame = session.capture();
-        session.captured(frame);
+        if (session.capture(presenting, now)) frame = presenting;
+        presenting = {};
         filled = session.filled;
+        if (!session.statsSince) session.statsSince = now;
+        ++session.presents;
+        if (now - session.statsSince >= 5000) {
+            const double hz = 1000.0 / (now - session.statsSince);
+            SHVI_LOG("coop split: presents/s=%.1f pane updates/s P1=%.1f P2=%.1f P3=%.1f P4=%.1f frames/view=%u",
+                     session.presents * hz, session.updates[0] * hz, session.updates[1] * hz,
+                     session.updates[2] * hz, session.updates[3] * hz, session.request.framesPerView);
+            session.statsSince = now;
+            session.presents = 0;
+            for (auto& count : session.updates) count = 0;
+        }
     }
-    if (!filled) return;
+    if (!filled) {
+        const float black[]{0, 0, 0, 1};
+        c.list->ClearRenderTargetView(rtv, black, 0, nullptr);
+        return;
+    }
 
     auto* list = c.list;
     auto* texture = c.splitTexture;

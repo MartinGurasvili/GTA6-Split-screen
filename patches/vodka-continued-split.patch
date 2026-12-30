@@ -1,0 +1,87 @@
+diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
+index 0ff69d6..cbc48dd 100644
+--- a/apps/larp/src/scripthook_host.rs
++++ b/apps/larp/src/scripthook_host.rs
+@@ -107,6 +107,15 @@ pub(crate) fn start(title_dir: &Path, base: usize, size: u64, timestamp: u32) {
+     // because hosted startup may have started a worker or installed callbacks.
+     let result = unsafe { std::mem::transmute::<*const c_void, HostedStart>(entry)(&info) };
+     if result == 0 {
++        // SAFETY: this optional versioned export belongs to the same pinned
++        // module as HostedStart. The host keeps the DLL loaded until exit.
++        let marker = unsafe { GetProcAddress(module, c"coop_split_frame_v1".as_ptr().cast()) };
++        if !marker.is_null() {
++            // SAFETY: v1 accepts a stage and a 64-bit frame token, no pointers.
++            let callback = unsafe { std::mem::transmute::<*const c_void, extern "C" fn(u32, u64)>(marker) };
++            larp_gpu::reflex::register_coop_frame(callback);
++            eprintln!("Co-op split frame tracking v1 active");
++        }
+         eprintln!(
+             "ScriptHook VI accepted hosted startup. See the local shvi.log for initialization."
+         );
+diff --git a/crates/larp-gpu/src/reflex.rs b/crates/larp-gpu/src/reflex.rs
+index 6ba7021..59e2f64 100644
+--- a/crates/larp-gpu/src/reflex.rs
++++ b/crates/larp-gpu/src/reflex.rs
+@@ -1574,6 +1574,22 @@ fn pace_now(api: &Api) -> (Option<u64>, bool) {
+     (frames.tick_activation(), sleeps)
+ }
+ 
++// Relay the same handoffs as Reflex even on systems without its driver.
++// Only the optional hosted core owns the camera records and pane state.
++static COOP_FRAME: std::sync::OnceLock<extern "C" fn(u32, u64)> = std::sync::OnceLock::new();
++
++pub fn register_coop_frame(callback: extern "C" fn(u32, u64)) {
++    if COOP_FRAME.set(callback).is_ok() {
++        callback(0, 1);
++    }
++}
++
++fn coop_frame(stage: u32, token: u64) {
++    if let Some(callback) = COOP_FRAME.get() {
++        callback(stage, token);
++    }
++}
++
+ /// The title's update thread is about to run a game tick: the driver's
+ /// sleep, then the simulation of a new frame begins.
+ pub fn tick_begin() {
+@@ -1619,6 +1635,7 @@ pub fn tick_end() {
+ /// for the render thread. Outside a tick (the title's start and end) and at
+ /// a tick's second flip, nothing.
+ pub fn frame_built() {
++    coop_frame(1, 0);
+     if ACTIVE.load(Relaxed) && let Some(api) = api() {
+         frames().built(&mut |frame, kind| mark(api, frame, kind));
+     }
+@@ -1629,6 +1646,7 @@ pub fn frame_built() {
+ /// origin event. A record that has its token is shown again with no origin
+ /// event; its present takes a number of its own.
+ pub fn frame_posted(token: u64) {
++    coop_frame(2, token);
+     // With the mode off nothing is built or posted (a change forgets both).
+     if ACTIVE.load(Relaxed) {
+         frames().posted(token, number);
+@@ -1638,6 +1656,7 @@ pub fn frame_posted(token: u64) {
+ /// The title's submit thread begins a frame at the origin event: the oldest
+ /// posted one, or with none posted one of its own.
+ pub(crate) fn submit_begin() {
++    coop_frame(3, 0);
+     let Some(api) = api() else { return };
+     frames().submit_begun(number, &mut |frame, kind| mark(api, frame, kind));
+ }
+@@ -1650,6 +1669,7 @@ pub(crate) fn submit_end_before_pace() {
+ 
+ /// Publish the frame for Streamline and Frame Warp before preparing the picture.
+ pub(crate) fn present_prepare() -> PresentFrame {
++    coop_frame(4, 0);
+     crate::antilag::end_of_frame();
+     let Some(api) = api() else { return PresentFrame(0) };
+     let mut frames = frames();
+@@ -1675,6 +1695,7 @@ pub(crate) struct PresentFrame(u64);
+ 
+ impl Drop for PresentFrame {
+     fn drop(&mut self) {
++        coop_frame(5, 0);
+         PRESENTING.store(0, Relaxed);
+         if self.0 != 0 && let Some(api) = api() {
+             frames().present_finish(self.0, &mut |frame, kind| mark(api, frame, kind));

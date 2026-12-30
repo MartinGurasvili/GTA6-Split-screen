@@ -354,7 +354,32 @@ struct PassengerAimTask {
     void release(Ref actor, bool canClear, std::uint64_t now);
 };
 
+// A dispatched task can be accepted but make no progress (e.g. a path
+// ending inside a parked car). Retry with a short straight walk, once per
+// stall interval. Do not count gaps in control as time spent stuck.
+struct WalkProgress {
+    Vec3 anchor{};
+    std::uint64_t since{}, last{}, retryUntil{};
+
+    bool sample(Vec3 pos, bool commanded, std::uint64_t now) {
+        if (!commanded) { *this = {}; return false; }
+        if (!last || now - last > 400 || std::hypot(pos.x - anchor.x, pos.y - anchor.y) >= .16f) {
+            anchor = pos;
+            since = now;
+            retryUntil = 0;
+        }
+        last = now;
+        if (now - since < 950) return false;
+        since = now;
+        retryUntil = now + 450;
+        return true;
+    }
+};
+
 struct CloneSlot {
+    WalkProgress progress{};
+    std::uint64_t nextSplitScanMs{};
+    bool controllerMissing{};
     Ref actor{};
     std::size_t slotId = 0;
     InputDevice device = InputDevice::None;
@@ -1193,6 +1218,54 @@ bool dispatched() {
     return shvi::api()->native_call_succeeded() != 0;
 }
 
+// Keep the controlled actors in range of either view. Only restore values
+// we actually changed, and never overwrite a subsequent mission override.
+struct SplitActorLod {
+    static constexpr int distance = 240;
+    Ref actor{};
+    int previous = -1;
+
+    void track(Ref next) {
+        if (same(actor, next)) return;
+        if (previous >= 0 && A::DOES_ENTITY_EXIST(actor) && dispatched() &&
+            A::GET_ENTITY_LOD_DIST(actor) == distance && dispatched()) {
+            A::SET_ENTITY_LOD_DIST(actor, previous);
+        }
+        actor = next;
+        previous = -1;
+        if (!valid(actor)) return;
+        const int current = A::GET_ENTITY_LOD_DIST(actor);
+        if (!dispatched() || current < 0 || current >= distance) return;
+        A::SET_ENTITY_LOD_DIST(actor, distance);
+        if (dispatched()) previous = current;
+    }
+};
+
+struct SplitDetailArea {
+    Vec3 center{};
+    float radius{};
+
+    static SplitDetailArea around(const std::vector<Vec3>& positions) {
+        // P1 already owns native focus. With widely separated players
+        // keep the extra area on the remote group rather than empty road.
+        if (positions.size() < 2) return {};
+        auto low = positions[1], high = low;
+        const auto include = [&](Vec3 p) {
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        };
+        const auto midpoint = [&] {
+            return Vec3{(high.x + low.x) * .5f, (high.y + low.y) * .5f, (high.z + low.z) * .5f};
+        };
+        for (std::size_t i = 2; i < positions.size(); ++i) include(positions[i]);
+        const Vec3 remote = midpoint();
+        include(positions.front());
+        const float reach = std::sqrt(dist_sq(low, high)) * .5f;
+        if (reach > 84.f) return {remote, 112.f};
+        return {midpoint(), std::clamp(reach + 28.f, 48.f, 112.f)};
+    }
+};
+
 // Compare the original two-cell identity even if a pointer-taking native
 // clears its argument. A timeout stops writes, never observation.
 bool poll_removal(Removal& r, Ref player, const RemovalSupport& cap, std::uint64_t now) {
@@ -1463,6 +1536,11 @@ constexpr std::uint32_t kPersCharPlayerLucia = 0xD058819Fu;
 constexpr std::uint32_t kPersCharStoryLucia  = 0x2FE5AF54u;
 constexpr std::uint64_t kModelPlayerLucia    = 0x6B13B6B43F959856ull; // player_story000_00 (Lucia)
 constexpr std::uint64_t kModelPlayerJason    = 0xFBF1DAE41545B75Dull; // player_story000_01 (Jason)
+constexpr std::uint64_t kModelChester = 0x979140B54D3C357Bull;
+
+constexpr std::uint64_t initial_clone_model(std::size_t slot) {
+    return slot == 0 ? kModelChester : 0;
+}
 constexpr std::uint64_t kPersCharSpawnTimeoutMs = 3000;
 
 struct StorySkinDef {
@@ -1475,7 +1553,7 @@ constexpr StorySkinDef kStorySkins[] = {
     {kPersCharPlayerJason, "Jason",          kModelPlayerJason},
     {kPersCharPlayerLucia, "Lucia",          kModelPlayerLucia},
     {kPersCharStoryLucia,  "Lucia (Story)",  kModelPlayerLucia},
-    {0x89F3B0F2u,          "Chester",        0x979140B54D3C357Bull},
+    {0x89F3B0F2u,          "Chester",        kModelChester},
     {0xBF1039AFu,          "Shanese",        0xE4D48E328CA57B92ull},
     {0xE71C90BBu,          "Vicki",          0x63073D1EE4A0783Aull},
     {0x01D27A98u,          "Wyman",          0x76596606902DA9B0ull},
@@ -1503,6 +1581,7 @@ bool is_protagonist_character_hash(std::uint32_t hash) {
 }
 
 const char* default_character_name_for_model(std::uint64_t modelKey) {
+    if (modelKey == kModelChester) return "Chester";
     if (modelKey == kModelPlayerLucia) return "Lucia";
     if (modelKey == kModelPlayerJason) return "Jason";
     return "Default";
@@ -1627,6 +1706,24 @@ bool is_device_available(InputDevice dev, const bool padConnected[4], const WinM
     }
 }
 
+// An HID missed sample can last less than a tick. Reassigning an automatic
+// player to the keyboard then leaves them there forever. Keep ownership of
+// the physical slot and let the device menu handle intentional changes.
+bool update_clone_connection(CloneSlot& clone, InputDevice primary, const bool connected[4],
+                             const WinMmPadInfo winmm[kMaxWinMmPads]) {
+    const bool wasMissing = clone.controllerMissing;
+    if (clone.device != InputDevice::None && clone.device == primary) {
+        clone.device = InputDevice::None;
+        clone.controllerMissing = false;
+        return true;
+    }
+    clone.controllerMissing = !is_device_available(clone.device, connected, winmm);
+    if (wasMissing == clone.controllerMissing) return false;
+    clone.progress = {};
+    clone.lastTaskHdgRad = -10.f;
+    return true;
+}
+
 InputDevice pick_default_device(const std::vector<CloneSlot>& clones, const bool padConnected[4],
                                 const WinMmPadInfo winmm[kMaxWinMmPads], InputDevice primary,
                                 const std::array<ClonePreferences, kMaxClones>& preferences) {
@@ -1716,6 +1813,14 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
                              CloneInput keyboard = {}) {
     CloneInput in{};
     int dIdx = static_cast<int>(dev);
+    if (dIdx <= 0 || dIdx >= static_cast<int>(InputDevice::Count)) return in;
+    if (!is_device_available(dev, padConnected, winmm)) {
+        // Keep axes neutral. A held action on the first sample after a
+        // reconnect must be released before it can generate a new press.
+        prevJump[dIdx] = prevVehToggle[dIdx] = prevWeaponCycle[dIdx] = true;
+        if (prevInteract) prevInteract[dIdx] = true;
+        return in;
+    }
     bool jumpDown = false;
     bool vehDown = false;
     bool wpnDown = false;
@@ -2756,7 +2861,7 @@ Vec3 split_aim_point(const CoopCameraView& view) {
 // ray, never via the shared screen-space native or another player's stick.
 Ref split_target(CloneSlot& c, Vec3 pos, const CoopCameraView& view, float range, int switchDir,
                  Ref vehicle, Ref player, const std::vector<CloneSlot>& clones, PedAimFrame& poses,
-                 bool hasIsDead, bool friendlyFire, bool humansOnly) {
+                 bool hasIsDead, bool friendlyFire, bool humansOnly, std::uint64_t now) {
     const auto offset = [&](Ref actor, float& x) {
         // Reject candidates behind the shooter before sampling skeletons.
         const Vec3 base = A::GET_ENTITY_COORDS(actor, true);
@@ -2781,6 +2886,9 @@ Ref split_target(CloneSlot& c, Vec3 pos, const CoopCameraView& view, float range
     float currentX = 0.f;
     const bool held = eligible(c.lastAimLock) && offset(c.lastAimLock, currentX) < .18f;
     if (held && !switchDir) return c.lastAimLock;
+    // Avoid scanning up to 128 peds every tick while aiming at empty space.
+    if (!switchDir && now < c.nextSplitScanMs) return c.lastAimLock = Ref{};
+    c.nextSplitScanMs = now + 100;
     Ref best = held ? c.lastAimLock : Ref{};
     float score = 10.f;
     for (Ref actor : combat_candidates(player, clones, friendlyFire)) {
@@ -2825,7 +2933,7 @@ void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, st
     if (now < retryAt) return;
 
     const float length = std::hypot(move.x, move.y);
-    const bool moving = length * length > 0.08f;
+    const bool moving = length > 0.08f;
     const Vec3 aimOffset{aim.x - origin.x, aim.y - origin.y, aim.z - origin.z};
     const float aimLength = std::max(0.1f, std::hypot(aimOffset.x, aimOffset.y));
     const Vec3 go = moving ? Vec3{origin.x + move.x / length * 3.0f, origin.y + move.y / length * 3.0f, origin.z}
@@ -4148,8 +4256,8 @@ void run(void*) {
     auto menuShortcut = coop_shortcuts::parse(load_coop_setting(coopIni, coop_shortcuts::setting));
     auto phoneCameraMode = coop_phone::parse(load_coop_setting(coopIni, coop_phone::setting));
     auto layout = coop_split::parse(load_coop_setting(coopIni, coop_split::setting));
-    const auto delay = load_coop_setting(coopIni, "split_frame_delay");
-    const unsigned splitDelay = delay.size() == 1 && delay[0] >= '0' && delay[0] <= '3' ? delay[0] - '0' : 0;
+    const auto cadence = load_coop_setting(coopIni, "split_frames_per_view");
+    const unsigned framesPerView = cadence.size() == 1 && cadence[0] >= '1' && cadence[0] <= '4' ? cadence[0] - '0' : 1;
     bool ammoDisplay = !coop_setting_is(coopIni, "ammo_display", "off");
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
     PlayerIndicators indicators;
@@ -4366,9 +4474,19 @@ void run(void*) {
     const bool splitAvailable = menuAvailable && coopCam.supported && api->native_exists(kPublishSplit);
     if (!splitAvailable) layout = coop_split::Mode::Dynamic;
     bool splitPublished = false;
+    const bool splitDetail = !coop_setting_is(coopIni, "split_hd_area", "off");
+    const bool splitHd = splitDetail && has("SET_HD_AREA") && has("CLEAR_HD_AREA");
+    const bool actorLod = splitDetail && has("GET_ENTITY_LOD_DIST") && has("SET_ENTITY_LOD_DIST");
+    std::array<SplitActorLod, 4> lodActors{};
+    SplitDetailArea detailArea{};
     float splitWaiting = 0.f;
     const auto stopSplit = [&] {
+        if (detailArea.radius) {
+            A::CLEAR_HD_AREA();
+            detailArea = {};
+        }
         if (!splitPublished) return;
+        for (auto& lod : lodActors) lod.track({});
         shvi::invoke<std::int32_t>(kPublishSplit, static_cast<const coop_split::Request*>(nullptr),
                                    static_cast<coop_split::Display*>(nullptr));
         splitPublished = false;
@@ -4501,6 +4619,8 @@ void run(void*) {
             find_pending_clone(slotId) != pendingSpawns.end()) return false;
         PendingSpawn spawn{};
         spawn.slotId = slotId;
+        // Independent model spawn, never claim a mission's persistent actor.
+        if (const auto model = initial_clone_model(slotId)) warm_model(model);
         pendingSpawns.push_back(std::move(spawn));
         spawnFailed[slotId] = false;
         return true;
@@ -4751,9 +4871,11 @@ void run(void*) {
                     retainedProtagonistDevice = InputDevice::None;
                 }
                 for (const auto device : kControllerSlots) {
-                    if (!reserved_for_clone(device) && is_device_available(device, padConnected, winmmPads)) return device;
+                    if (!reserved_for_clone(device) && !device_in_use(clones, device) &&
+                        is_device_available(device, padConnected, winmmPads)) return device;
                 }
-                return reserved_for_clone(InputDevice::Keyboard) ? InputDevice::None : InputDevice::Keyboard;
+                return reserved_for_clone(InputDevice::Keyboard) || device_in_use(clones, InputDevice::Keyboard)
+                    ? InputDevice::None : InputDevice::Keyboard;
             }
             for (const auto device : {InputDevice::Pad0, InputDevice::Joy0, InputDevice::Pad1,
                                       InputDevice::Pad2, InputDevice::Pad3}) {
@@ -4769,9 +4891,13 @@ void run(void*) {
         if (!legacyDemo) {
             bool changed = false;
             for (auto& clone : clones) {
-                if (clone.device == primaryPad || !is_device_available(clone.device, padConnected, winmmPads)) {
-                    changed |= clone.device != InputDevice::None;
-                    clone.device = InputDevice::None;
+                if (update_clone_connection(clone, primaryPad, padConnected, winmmPads)) {
+                    changed = true;
+                    char note[128];
+                    std::snprintf(note, sizeof(note), "story_probe: %s device=%s %s",
+                        coop_menu::slot_tag(clone.slotId), device_name(clone.device, winmmPads),
+                        clone.controllerMissing ? "disconnected, slot retained" : "connection changed");
+                    api->log(note);
                 }
             }
             for (auto& clone : clones) {
@@ -4798,6 +4924,7 @@ void run(void*) {
             const auto actor = find_active_clone(clones, slot);
             if (actor == clones.end()) return;
             actor->device = device;
+            actor->controllerMissing = false;
             actor->lastTaskHdgRad = -10.0f;
             if (device != InputDevice::None) {
                 const auto id = static_cast<int>(device);
@@ -5032,7 +5159,7 @@ void run(void*) {
                 if (cachedStorySkins.empty() || tNow - cachedStorySkinsMs >= 10000) {
                     cachedStorySkinsMs = tNow;
                     cachedStorySkins.clear();
-                    cachedStorySkins.push_back({0u, "Default (Match P1)"});
+                    cachedStorySkins.push_back({0u, "Match P1"});
                     for (const auto& def : kStorySkins) {
                         bool available = resolve_story_model_key(def.hash) != 0;
                         if (!available && hasPersChar) {
@@ -5076,6 +5203,7 @@ void run(void*) {
                     const auto& preference = slotPreferences[slot];
                     if (preference.autoAssignDevice) {
                         row.assignment = actor != clones.end() ? device_label(actor->device) : "Automatic";
+                        if (actor != clones.end() && actor->controllerMissing) row.assignment += " - disconnected";
                     } else {
                         row.assignment = device_label(preference.device);
                         if (!is_device_available(preference.device, padConnected, winmmPads)) row.assignment += " - disconnected";
@@ -5312,7 +5440,7 @@ void run(void*) {
                         const std::uint64_t protModel = trainer::ModelOf(player);
                         if (command->hash == 0u && !valid(actor->persChar) && !actor->usesNpcAppearance &&
                             actor->customModelKey == 0) {
-                            set_status("Already using default character");
+                            set_status("Already matching P1");
                             break;
                         }
                         const auto* skinDef = find_story_skin_def(command->hash);
@@ -5801,6 +5929,7 @@ void run(void*) {
                     CloneSlot slot{};
                     slot.actor = confirmed;
                     slot.slotId = it->slotId;
+                    slot.customModelKey = initial_clone_model(slot.slotId);
                     slot.characterName = default_character_name_for_model(trainer::ModelOf(confirmed));
                     const auto& preferences = slotPreferences[slot.slotId];
                     if (!legacyDemo) {
@@ -5856,7 +5985,8 @@ void run(void*) {
                     pendingSpawns.erase(queued);
                     set_status("The game could not create this player here. Try again.");
                 }
-            } else if (start_spawn(retry.sample, player, retry.slotId, "queued spawn requested near player")) {
+            } else if (start_spawn(retry.sample, player, retry.slotId, "queued spawn requested near player",
+                                   initial_clone_model(retry.slotId))) {
                 retry.startMs = tNow;
                 retry.slowReported = false;
             } else {
@@ -6449,6 +6579,19 @@ void run(void*) {
         const bool p1WeaponWheelOpen = sharedPassenger && !p1Buttons.r3 && !p1Buttons.menu(menuShortcut) &&
             (wheelShortcut || (hasControlPressed && A::IS_CONTROL_PRESSED(0, kOpenWeaponWheel)));
         if (!split) stopSplit();
+        if (split && actorLod) {
+            std::array<Ref, 4> actors{player};
+            for (const auto& c : clones) actors[c.slotId + 1] = c.actor;
+            for (unsigned i = 0; i < actors.size(); ++i) lodActors[i].track(actors[i]);
+        }
+        if (split && splitHd) {
+            const auto area = SplitDetailArea::around(groupPositions);
+            if (!detailArea.radius || dist_sq(area.center, detailArea.center) > 64.f ||
+                std::abs(area.radius - detailArea.radius) >= 8.f) {
+                A::SET_HD_AREA(area.center, area.radius);
+                if (dispatched()) detailArea = area;
+            }
+        }
         const bool useDynamicCamera = aerial && !split;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
@@ -6687,7 +6830,7 @@ void run(void*) {
                 A::DISABLE_CONTROL_ACTION(0, 0xF8982F00u /* INPUT_INTERACT_LOCKON */, true);
             }
         }
-        if (assistPassengerAim || (canAim && (coopCam.active || (friendlyFireEnabled && !clones.empty())))) {
+        if (!split && (assistPassengerAim || (canAim && (coopCam.active || (friendlyFireEnabled && !clones.empty()))))) {
             float pMoveFwd = 0.0f, pMoveRight = 0.0f;
             float pStickR = 0.0f, pStickU = 0.0f;
             bool pAimInput = false;
@@ -6842,7 +6985,7 @@ void run(void*) {
             A::DISABLE_PLAYER_FIRING(static_cast<std::uint64_t>(A::GET_PLAYER_INDEX()), true);
         }
 
-        coop_split::Request splitViews{{layout, 1}, splitDelay};
+        coop_split::Request splitViews{{layout, 1}, framesPerView};
         const auto keyboardInput = cloneKeys.sample(key_down);
         for (std::size_t i = 0; i < clones.size(); ++i) {
             auto& c = clones[i];
@@ -6900,6 +7043,7 @@ void run(void*) {
             }
 
             if (inVeh != c.wasInVeh) {
+                c.progress = {};
                 c.wasInVeh = inVeh;
                 c.leavePendingUntilMs = 0;
                 c.lastDriveAction = -1;
@@ -7243,7 +7387,7 @@ void run(void*) {
                                 float aimDx = forwardX, aimDy = forwardY;
                                 const auto& view = splitViews.views[slot];
                                 const Ref target = split ? split_target(c, cpos, view, 45.f, switchDir, veh, player,
-                                    clones, aimFrame, hasIsDead, friendlyFireEnabled, hasHumanPed) : update_aim_lock(
+                                    clones, aimFrame, hasIsDead, friendlyFireEnabled, hasHumanPed, tNow) : update_aim_lock(
                                     c.lastAimLock, c.aimStickHeld, c.actor, cpos,
                                     in.aimRight, in.aimUp, forwardX, forwardY, rightX, rightY,
                                     45.0f, player, clones, hasForward, hasIsDead, friendlyFireEnabled,
@@ -7450,7 +7594,25 @@ void run(void*) {
             }
 
             // --- Aiming, strafing and firing on foot (always-on clone auto-aim) ---
-            if ((in.aim || in.fire) && finite(cpos)) {
+            const float inputMag = std::min(1.0f, std::hypot(in.moveFwd, in.moveRight));
+            const bool walkInput = inputMag > .08f && finite(cpos);
+            const bool retryWalk = c.progress.sample(cpos, split && inputMag > .3f && finite(cpos) &&
+                !c.underCloseAttack && !in.jumpPressed && !navigating && !valid(c.targetVeh) &&
+                !(hasGettingIn && A::IS_PED_GETTING_INTO_A_VEHICLE(c.actor)), tNow);
+            if (retryWalk) {
+                if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
+                c.footAimTask = {};
+                c.wasMoving = false;
+                c.lastTaskHdgRad = -10.f;
+                api->log("story_probe: retrying stalled split-screen walk");
+            }
+            const bool wantsAim = (in.aim || in.fire) && finite(cpos);
+            if (!wantsAim) c.nextSplitScanMs = 0;
+            const auto footWeapon = wantsAim ? clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn) : 0u;
+            const bool armedNow = is_firearm_weapon(footWeapon);
+            // A held trigger with no usable aim task must not swallow movement.
+            const bool recoveringWalk = tNow < c.progress.retryUntil;
+            if (wantsAim && (armedNow || !walkInput || (in.fire && !recoveringWalk))) {
                 c.wasAiming = true;
                 if (hasMoveRate) A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, 1.0f);
                 const auto aim_replaced_walk = [&] {
@@ -7462,7 +7624,7 @@ void run(void*) {
                 float aimDx = forwardX, aimDy = forwardY;
                 const auto& view = splitViews.views[slot];
                 const Ref target = split ? split_target(c, cpos, view, 42.f, in.manualSwitchDir, {}, player,
-                    clones, aimFrame, hasIsDead, friendlyFireEnabled, hasHumanPed) : update_aim_lock(
+                    clones, aimFrame, hasIsDead, friendlyFireEnabled, hasHumanPed, tNow) : update_aim_lock(
                     c.lastAimLock, c.aimStickHeld, c.actor, cpos,
                     in.aimRight, in.aimUp, forwardX, forwardY, rightX, rightY,
                     42.0f, player, clones, hasForward, hasIsDead, friendlyFireEnabled, hasHumanPed,
@@ -7473,9 +7635,6 @@ void run(void*) {
                     Vec3 tp = target_aim_point(target);
                     if (finite(tp)) aimPos = tp;
                 }
-
-                std::uint32_t w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
-                const bool armedNow = is_firearm_weapon(w);
 
                 if (!armedNow) {
                     // Unarmed melee attack against closest foe in front
@@ -7489,35 +7648,35 @@ void run(void*) {
                             aim_replaced_walk();
                         }
                     }
-                    continue;
-                }
-
-                if (hasHeading) {
-                    float aimHdg = wrap_rad(std::atan2(-(aimPos.x - cpos.x), aimPos.y - cpos.y));
-                    A::SET_ENTITY_HEADING(c.actor, aimHdg);
-                }
-
-                const bool instantAim = !valid(target) || team_aim(target, player, clones, friendlyFireEnabled);
-                // Strafe while aiming, or hold aim stance with arms up when standing still
-                if (hasAimWalkTask) {
-                    const Vec3 move{forwardX * in.moveFwd + rightX * in.moveRight,
-                                    forwardY * in.moveFwd + rightY * in.moveRight, 0.0f};
-                    c.footAimTask.update(c.actor, cpos, aimPos, move, target, w, instantAim, tNow, 3500);
-                    if (valid(c.footAimTask.actor)) {
-                        c.meleeTaskIssued = false;
-                        aim_replaced_walk();
+                    if (!walkInput || (valid(target) && c.meleeTaskIssued)) continue;
+                } else {
+                    if (hasHeading) {
+                        float aimHdg = wrap_rad(std::atan2(-(aimPos.x - cpos.x), aimPos.y - cpos.y));
+                        A::SET_ENTITY_HEADING(c.actor, aimHdg);
                     }
-                }
 
-                if (in.fire) {
-                    fire_clone_weapon(c, w, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt,
-                                      hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo, target);
+                    const bool instantAim = !valid(target) || team_aim(target, player, clones, friendlyFireEnabled);
+                    // Strafe while aiming, or hold aim stance with arms up when standing still
+                    if (hasAimWalkTask && !recoveringWalk) {
+                        const Vec3 move{forwardX * in.moveFwd + rightX * in.moveRight,
+                                        forwardY * in.moveFwd + rightY * in.moveRight, 0.0f};
+                        c.footAimTask.update(c.actor, cpos, aimPos, move, target, footWeapon, instantAim, tNow, split ? 650 : 3500);
+                        if (valid(c.footAimTask.actor)) {
+                            c.meleeTaskIssued = false;
+                            aim_replaced_walk();
+                        }
+                    }
+
+                    if (in.fire) {
+                        fire_clone_weapon(c, footWeapon, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt,
+                                          hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo, target);
+                    }
+                    if (!walkInput || valid(c.footAimTask.actor)) continue;
                 }
-                continue;
             }
 
-            c.wasAiming = false;
-            c.lastAimLock = {};
+            c.wasAiming = wantsAim && armedNow;
+            if (!c.wasAiming) c.lastAimLock = {};
             const bool hadAimTask = c.footAimTask.forget(c.actor);
             const bool hadMeleeTask = std::exchange(c.meleeTaskIssued, false);
             if (in.jumpPressed && hasJump && (tNow - c.lastJumpMs > 700)) {
@@ -7531,7 +7690,6 @@ void run(void*) {
             }
             if (c.lastJumpMs && tNow - c.lastJumpMs < 350) continue;
 
-            const float inputMag = std::min(1.0f, std::hypot(in.moveFwd, in.moveRight));
             const bool walkReplacesAim = mode == MoveMode::Anim && hasWalkTask && inputMag > 0.08f && finite(cpos);
             if ((hadAimTask || hadMeleeTask) && !walkReplacesAim && hasStand) A::TASK_STAND_STILL(c.actor, -1);
             if (inputMag > 0.08f && finite(cpos)) {
@@ -7552,10 +7710,11 @@ void run(void*) {
                     if (refresh_walk_task(c, heading, targetPace, tNow)) {
                         // Keep the navmesh target close (4.5 m) so it stays on the local navmesh
                         // near walls/curbs/vehicles instead of projecting inside obstacles.
-                        const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z};
+                        const float distance = recoveringWalk ? 1.6f : 4.5f;
+                        const Vec3 dest{cpos.x + dx * distance, cpos.y + dy * distance, cpos.z};
                         const bool reverse = c.wasMoving && c.lastTaskHdgRad >= 0.0f &&
                             angle_diff_rad(heading, c.lastTaskHdgRad) > 1.2f;
-                        if (reverse && hasStraightWalkTask) {
+                        if ((reverse || recoveringWalk) && hasStraightWalkTask) {
                             A::TASK_GO_STRAIGHT_TO_COORD(c.actor, dest.x, dest.y, dest.z, targetPace,
                                                         0, -1, 0, heading, 0.5f, 0);
                         } else {
@@ -7651,7 +7810,7 @@ void run(void*) {
                 }
             }
             constexpr std::int32_t kSkelHeadHash = static_cast<std::int32_t>(0x34C53E77u); // skel_head in build 1794606036
-            const auto append_head_badge = [&](Ref ped, bool inVehNow, shvi::ui::Color accent, const char* label,
+            const auto append_head_badge = [&](unsigned owner, Ref ped, bool inVehNow, shvi::ui::Color accent, const char* label,
                                                const coop_health::Gauge& gauge) {
                 if ((!split && !hasScreenCoord) || !valid(ped)) return;
                 const Vec3 basePos = A::GET_ENTITY_COORDS(ped, true);
@@ -7668,6 +7827,7 @@ void run(void*) {
                 }
                 float sx = 0.0f, sy = 0.0f;
                 for (unsigned i = 0; i < (split ? 4u : 1u); ++i) {
+                    if (split && owner == i) continue; // keep the aiming player's own label off the sight
                     if (!project(i, anchor, sx, sy)) continue;
                     if (sx < 0.02f || sx > 0.98f || sy < 0.03f || sy > 0.96f) continue;
                     append_badge(reticles, sx, sy, accent, label, gauge, healthBars);
@@ -7676,7 +7836,7 @@ void run(void*) {
 
             for (std::size_t i = 0; i < indicators.slots.size(); ++i) {
                 const auto& slot = indicators.slots[i];
-                append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[i], coop_menu::kPlayerTags[i], slot.gauge);
+                append_head_badge(unsigned(i), slot.actor, slot.inVehicle, kPlayerColors[i], coop_menu::kPlayerTags[i], slot.gauge);
             }
 
             if ((split || hasScreenCoord) && !menu.IsOpen()) {
@@ -7695,13 +7855,20 @@ void run(void*) {
                                         assistPassengerAim ? "P1" : protCombat.usingKeyboard ? "P1 [Q/E]" : "P1 [LB/RB]");
                 }
                 for (const auto& c : clones) {
-                    if (c.wasAiming && valid(c.lastAimLock) && c.slotId < 3) {
+                    if (split && display.width && c.wasAiming && c.slotId < 3) {
+                        const unsigned slot = unsigned(c.slotId + 1);
+                        const auto pane = splitViews.layout.pane(slot, display.width, display.height);
+                        float x = (pane.x + .5f * pane.width) / display.width;
+                        float y = (pane.y + .5f * pane.height) / display.height;
+                        if (valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
+                            float tx{}, ty{};
+                            const auto point = target_aim_point(c.lastAimLock);
+                            if (finite(point) && project(slot, point, tx, ty)) { x = tx; y = ty; }
+                        }
+                        coop_menu::Menu::AppendAimDot(reticles, x, y, display.width, display.height);
+                    } else if (!split && c.wasAiming && valid(c.lastAimLock) && c.slotId < 3) {
                         append_lock_reticle(unsigned(c.slotId + 1), c.lastAimLock, kPlayerColors[c.slotId + 1],
                                             coop_menu::slot_tag(c.slotId));
-                    } else if (split && display.width && c.wasAiming) {
-                        const auto pane = splitViews.layout.pane(unsigned(c.slotId + 1), display.width, display.height);
-                        coop_menu::Menu::AppendReticle(reticles, (pane.x + .5f * pane.width) / display.width,
-                            (pane.y + .5f * pane.height) / display.height, kPlayerColors[c.slotId + 1], nullptr);
                     }
                     if (c.underCloseAttack && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
                         const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);

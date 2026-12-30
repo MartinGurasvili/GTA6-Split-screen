@@ -68,7 +68,7 @@ struct Slot {
     bool retiringAppearance = false;
     std::string assignment = "Automatic";
     std::string weapon = "Unarmed";
-    std::string character = "Jason";
+    std::string character = "Default";
     std::vector<Device> devices;
     std::vector<WeaponChoice> weapons;
     std::vector<CharacterChoice> characters;
@@ -218,9 +218,9 @@ public:
                     auto& appearance = menu_->AddPage("Appearance (NPC) [Beta]");
                     page.Submenu("Change appearance (NPC)", appearance)
                         .Tag("Beta", kTagDowned)
-                        .Hint("Experimental: NPC skins can cause vehicle/AI issues. Default Jason recommended.");
+                        .Hint("Experimental: NPC skins can cause vehicle/AI issues.");
                     appearance.Section("WARNING: Experimental - may cause vehicle & AI bugs");
-                    appearance.Section("Recommended: keep default Jason model for stability");
+                    appearance.Section("Use Story Characters to switch back");
                     Button(appearance, "Pick nearby NPC (highlighted)", {Operation::BorrowNearby, index})
                         .Hint("Highlights NPCs on screen: Left/Right cycles, Enter/A confirms");
                     Button(appearance, "Take nearest NPC now", {Operation::BorrowQuickNearest, index})
@@ -329,9 +329,9 @@ public:
         auto& appearance = menu_->AddPage("Appearance borrowing [Beta]");
         root.Submenu("Appearance borrowing", appearance)
             .Tag(view.borrowingEnabled ? "Beta" : "Off", view.borrowingEnabled ? kTagDowned : kTagMuted)
-            .Hint("Experimental: NPC skins may cause vehicle/AI bugs. Default Jason recommended.");
+            .Hint("Experimental: NPC skins may cause vehicle/AI bugs.");
         appearance.Section("WARNING: Experimental - NPC skins may cause vehicle/AI bugs");
-        appearance.Section("Recommended: keep default Jason models for best stability");
+        appearance.Section("Use Story Characters to switch back");
         Button(appearance, view.borrowingEnabled ? "Disable borrowing" : "Enable borrowing",
             {Operation::ToggleAppearance});
         appearance.Section("To test: open P2, P3 or P4 -> Change appearance (NPC)");
@@ -638,6 +638,17 @@ public:
             {Cmd::Text, 0.046f, 0.130f, 0, 0, {158, 154, 144, 255}, "Left/Right or LB/RB: switch NPC | Enter/A: confirm | Backspace/B: cancel"},
             {Cmd::Rect, 0.032f, 0.055f, 0.41f, 0.0024f, {218, 178, 96, 255}, {}}
         };
+    }
+
+    static void AppendAimDot(shvi::ui::DrawList& out, float x, float y, unsigned width, unsigned height) {
+        if (!width || !height) return;
+        const float radius = std::max(1.5f, height / 540.f);
+        const auto dot = [&](float r, shvi::ui::Color color) {
+            const float dx = r / width, dy = r / height;
+            out.push_back({shvi::ui::DrawCmd::Rect, x - dx, y - dy, 2 * dx, 2 * dy, color, {}});
+        };
+        dot(radius + 1.f, {0, 0, 0, 155});
+        dot(radius, {255, 255, 255, 245});
     }
 
     static void AppendReticle(shvi::ui::DrawList& out, float sx, float sy, shvi::ui::Color color, const char* label) {

@@ -38,6 +38,12 @@ Assignments are saved to `coop-input.cfg` inside your VODKA `data` directory. A 
 
 ## Experimental split screen
 
+Run **Play-Split.cmd** for test 4. Use the matching host, core and plugin. The test ZIP starts in Horizontal mode. P2 starts as an independent Chester model. Use the Story Characters menu to change it. Clone aim uses a small white dot, including during target lock. When a controller disconnects, it keeps its slot. Reconnect it to resume or choose another device through F8.
+
+The split launcher temporarily disables motion blur, Frame Warp, generated frames, full-detail reflections, adaptive frame pacing, external upscaling and TAA. It keeps your draw distance and frame rate cap. This can reduce streaks across camera changes but can also leave jagged edges. Try `Play-Split.cmd -KeepUpscaler` to keep your usual upscaler and TAA. Use **Play-Coop.cmd** for Dynamic mode with your normal picture settings. Generated frames are unsupported in split screen.
+
+Keep the console open until the game exits. The split launcher restores the original `7952987A/settings.ini` on exit. F10 edits from the test stay in `settings.ini.last-split` until the next run. If the console was killed and `settings.ini.before-split` remains, close Vodka, save a copy of the current settings file and rename the backup to `settings.ini`.
+
 Create at least one teammate, then open **F8 → Camera layout**. **Horizontal** puts P1 above P2. **Vertical** puts P1 on the left. With three players, P1 keeps half and the others split the remaining half. Four players use a grid, ordered across rows for Horizontal and down columns for Vertical. **Dynamic** restores the shared camera. **Off** temporarily returns to P1’s native view.
 
 - P1 keeps native look and aim. On a controller, each clone uses the right stick to turn and look up or down. Left-stick movement follows that player's camera.
@@ -45,9 +51,9 @@ Create at least one teammate, then open **F8 → Camera layout**. **Horizontal**
 - Clone aim assist follows targets near the center of that player's pane. Turn away to release a lock. Right-stick flicks turn the camera in split screen. The usual aim and fire buttons still work.
 - When everyone shares a vehicle, the existing driver camera takes over. The phone and appearance picker can also temporarily restore a single view.
 
-The game renders one player per frame. At 60 gameplay frames per second, two panes each update about 30 times per second and four about 15. The mod crops the center of each frame, so native HUD elements at the edges may disappear. The co-op HUD and F8 menu stay full screen. Clone cameras can clip through scenery, and temporal effects may ghost between views.
+The game renders one camera at a time. The host now tracks the camera through the render queue. A pane holds its last picture until another frame tagged for that player arrives. With two players and 60 gameplay FPS, each pane can update up to 30 times per second. Look for `coop split:` in `runtime/shvi/shvi.log` for actual update rates. P1 uses native aim even with friendly fire enabled. The mod crops the center of each frame, so native HUD elements at the edges may disappear. The co-op HUD and F8 menu stay full screen. Clone cameras can clip through scenery.
 
-For a first test, disable frame generation and turn the two cameras in opposite directions. If the panes show the wrong players consistently, close the game and try `split_frame_delay = 1` in `runtime/shvi/coop.ini`. The default is 0, with values up to 3 for a delayed render pipeline. If views flicker or drift, switch back to **Dynamic**.
+Check that the two views stay in place when P2 drives away, exits and walks while P1 aims. In `runtime/shvi/coop.ini`, `split_frames_per_view = 1` alternates every frame. Values 2–4 group consecutive frames per camera. The old `split_frame_delay` value is ignored. The mod requests a high-detail area sized to player separation and increases the controlled characters' LOD distance while split is active. Set `split_hd_area = off` to disable both adjustments. Both views still share streaming resources and some rendering history.
 
 ## P1 Native Controls
 
